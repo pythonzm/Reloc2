@@ -3,7 +3,7 @@
 基于 **CVE-2026-114015 畸形叶证书绕过** 与 **Apple 网络定位（`/clls/wloc`）响应改写** 的独立 Go 代理工具，纯标准库实现，无第三方依赖。
 
 - **HTTP CONNECT 代理**（默认 `0.0.0.0:8463`）：仅对 5 个 Apple 定位域名执行 MITM，其余流量直接隧道透传；
-- **Web 选点页与设置 API**（默认 `0.0.0.0:8464`）：地图选点、地点搜索、精度与随机扰动、查询与清除；
+- **Web 选点页与设置 API**（默认 `0.0.0.0:8464`）：地图选点、地点搜索、精度与随机扰动、常用地址收藏（服务端持久化，清理浏览器缓存不丢失）、查询与清除；
 - **零客户端证书**：iPhone 无需安装 CA 描述文件，无需代理工具开启 MITM；
 - **多端兼容**：支持 Wi‑Fi 手动代理、Surge / Loon / Egern / Stash / Shadowrocket / Quantumult X 分流（含 Tailscale），以及 Linux 透明模式。
 
@@ -181,9 +181,19 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 | `/reloc-settings/save?action=query` | 查询当前坐标；未设置时返回 `{"success":false,"error":"无已保存的坐标"}` |
 | `/reloc-settings/save?action=clear` | 清除坐标并恢复透传 |
 
-- 可直接访问 `-ui` 端口（`/`、`/index.html`、`/healthz`、`/reloc-settings/save`）；
+- 可直接访问 `-ui` 端口（`/`、`/index.html`、`/healthz`、`/reloc-settings/save`、`/reloc-locations`）；
 - 经代理以明文 HTTP 访问 `reloc.setup`、`reloc.local`、`reloc`、`localhost`、`127.0.0.1` 或本机局域网 IP 时同样本地返回；
 - 经代理 MITM 访问 `https://gs-loc.apple.com/reloc-settings/save` 或 `https://gs-loc-cn.apple.com/reloc-settings/save` 时也会本地应答。
+
+### 常用地址 API（`/reloc-locations`）
+
+收藏的常用地址直接持久化保存在 `-state` 状态文件（默认 `reloc-state.json`）的 `savedLocations` 字段中；清理手机浏览器缓存、换设备或重启服务均不会丢失，执行「清除 / 恢复真实定位」也仅清除当前生效坐标，不会删除收藏列表。开启 `-ui-token` / `RELOC_UI_TOKEN` 后该接口同样受认证保护。
+
+| 请求 | 说明 |
+| --- | --- |
+| `GET /reloc-locations` | 返回已收藏的常用地址列表（最新收藏排最前，最多 200 条） |
+| `POST /reloc-locations` | 新增收藏，JSON 请求体支持 `name`、`latitude`/`lat`、`longitude`/`lon`、`accuracy`/`acc`、`randomRadius` |
+| `DELETE /reloc-locations?id=<id>` | 删除指定收藏（也可在 JSON 请求体传 `{"id":"..."}`） |
 
 ### Web 与 API 认证（可选）
 

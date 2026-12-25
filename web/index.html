@@ -140,6 +140,120 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
 .note ul { padding-left: 18px; }
 .note li { margin-bottom: 4px; }
 .note .warn-line { color: #b3261e; font-weight: 500; }
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.card-head h2 { margin-bottom: 0; }
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 11px;
+  background: var(--bg);
+  color: var(--gray);
+  font-size: 12px;
+  font-weight: 600;
+}
+.preset-add-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.preset-add-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #d1d1d6;
+  border-radius: 10px;
+  font-size: 14px;
+  outline: none;
+  background: #fff;
+  color: var(--text);
+}
+.preset-add-row input:focus { border-color: var(--blue); }
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.preset-empty {
+  padding: 14px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 13px;
+  color: var(--gray);
+  line-height: 1.5;
+  text-align: center;
+}
+.preset-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e5e5ea;
+  background: #fafafa;
+}
+.preset-item.active {
+  border-color: #a8e2b5;
+  background: #eaf9ee;
+}
+.preset-info {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.preset-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.preset-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.active-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--green);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.preset-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--gray);
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.btn-sm {
+  padding: 7px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
 .toast {
   position: fixed;
   left: 50%;
@@ -206,6 +320,20 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     <div id="status" class="status">正在读取设备状态…</div>
   </section>
 
+  <section class="card" id="presetsCard">
+    <div class="card-head">
+      <h2>常用地址</h2>
+      <span id="presetCount" class="count-badge">0</span>
+    </div>
+    <div class="preset-add-row">
+      <input id="presetNameInput" type="text" maxlength="64" placeholder="给当前坐标起个名字（如：公司、家）" autocomplete="off" enterkeyhint="done">
+      <button id="addPresetBtn" class="btn ghost btn-sm" type="button">收藏当前点</button>
+    </div>
+    <div id="presetList" class="preset-list">
+      <div class="preset-empty">正在读取常用地址…</div>
+    </div>
+  </section>
+
   <section class="card note">
     <h2>使用提示</h2>
     <ul>
@@ -224,6 +352,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   'use strict';
 
   var API = '/reloc-settings/save';
+  var LOCATIONS_API = '/reloc-locations';
 
   var latInput = document.getElementById('latInput');
   var lonInput = document.getElementById('lonInput');
@@ -235,9 +364,17 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   var queryBtn = document.getElementById('queryBtn');
   var clearBtn = document.getElementById('clearBtn');
   var logoutBtn = document.getElementById('logoutBtn');
+  var presetNameInput = document.getElementById('presetNameInput');
+  var addPresetBtn = document.getElementById('addPresetBtn');
+  var presetListEl = document.getElementById('presetList');
+  var presetCountEl = document.getElementById('presetCount');
   var statusBox = document.getElementById('status');
   var toastEl = document.getElementById('toast');
   var toastTimer = null;
+
+  var presets = [];
+  var activeCoords = null;
+  var lastAutoPresetName = '';
 
   var hasMap = (typeof window.L !== 'undefined');
   var map = null;
@@ -329,6 +466,210 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     });
   }
 
+  function locationsRequest(path, options) {
+    var opts = Object.assign({ cache: 'no-store', credentials: 'same-origin' }, options || {});
+    return fetch(LOCATIONS_API + (path || ''), opts).then(function (r) {
+      if (r.status === 401) {
+        window.location.replace('/login');
+        throw new Error('unauthorized');
+      }
+      return r.json();
+    });
+  }
+
+  function isActivePreset(loc) {
+    if (!activeCoords || !loc) return false;
+    return Math.abs(Number(loc.latitude) - activeCoords.lat) < 1e-5 &&
+      Math.abs(Number(loc.longitude) - activeCoords.lon) < 1e-5;
+  }
+
+  function applyPresetToInputs(loc) {
+    var lat = Number(loc.latitude);
+    var lon = Number(loc.longitude);
+    var acc = Number(loc.accuracy) || 25;
+    var radius = Number(loc.randomRadius) || 0;
+    setInputs(lat, lon, 6);
+    accInput.value = acc;
+    radiusInput.value = radius;
+    updateMarker(true);
+    if (hasMap && map) map.setView([lat, lon], Math.max(map.getZoom(), 14));
+  }
+
+  function renderPresets() {
+    presetCountEl.textContent = String(presets.length);
+    while (presetListEl.firstChild) {
+      presetListEl.removeChild(presetListEl.firstChild);
+    }
+    if (!presets.length) {
+      var empty = document.createElement('div');
+      empty.className = 'preset-empty';
+      empty.textContent = '暂无常用地址。选好坐标后在上方命名收藏，数据保存在服务端，清理浏览器缓存不会丢失。';
+      presetListEl.appendChild(empty);
+      return;
+    }
+    presets.forEach(function (loc) {
+      var active = isActivePreset(loc);
+      var item = document.createElement('div');
+      item.className = 'preset-item' + (active ? ' active' : '');
+
+      var info = document.createElement('div');
+      info.className = 'preset-info';
+      info.title = '点击在地图预览此坐标';
+      info.addEventListener('click', function () {
+        applyPresetToInputs(loc);
+        toast('已预览坐标，点「使用」或「储存到设备」生效');
+      });
+
+      var nameRow = document.createElement('div');
+      nameRow.className = 'preset-name-row';
+      var nameEl = document.createElement('span');
+      nameEl.className = 'preset-name';
+      nameEl.textContent = loc.name || '未命名';
+      nameRow.appendChild(nameEl);
+      if (active) {
+        var tag = document.createElement('span');
+        tag.className = 'active-tag';
+        tag.textContent = '当前使用';
+        nameRow.appendChild(tag);
+      }
+
+      var meta = document.createElement('div');
+      meta.className = 'preset-meta';
+      var acc = Number(loc.accuracy) || 25;
+      var radius = Number(loc.randomRadius) || 0;
+      meta.textContent = Number(loc.latitude).toFixed(6) + ', ' + Number(loc.longitude).toFixed(6) +
+        ' · 精度 ' + acc + 'm' + (radius > 0 ? ' · 扰动 ' + radius + 'm' : '');
+
+      info.appendChild(nameRow);
+      info.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.className = 'preset-actions';
+
+      var useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'btn primary btn-sm';
+      useBtn.textContent = '使用';
+      useBtn.addEventListener('click', function () {
+        applyPresetToInputs(loc);
+        save(loc.name);
+      });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn danger btn-sm';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function () {
+        deletePreset(loc, delBtn);
+      });
+
+      actions.appendChild(useBtn);
+      actions.appendChild(delBtn);
+
+      item.appendChild(info);
+      item.appendChild(actions);
+      presetListEl.appendChild(item);
+    });
+  }
+
+  function loadPresets() {
+    return locationsRequest('', { method: 'GET' })
+      .then(function (d) {
+        if (d && d.success && Array.isArray(d.locations)) {
+          presets = d.locations;
+          renderPresets();
+        } else {
+          presetListEl.textContent = '';
+          var errEl = document.createElement('div');
+          errEl.className = 'preset-empty';
+          errEl.textContent = '常用地址读取失败';
+          presetListEl.appendChild(errEl);
+        }
+      })
+      .catch(function (err) {
+        if (err && err.message === 'unauthorized') return;
+        presetListEl.textContent = '';
+        var errEl = document.createElement('div');
+        errEl.className = 'preset-empty';
+        errEl.textContent = '常用地址读取失败：请检查服务连接';
+        presetListEl.appendChild(errEl);
+      });
+  }
+
+  function addPreset() {
+    var name = presetNameInput.value.trim();
+    if (!name) {
+      toast('请先输入地址名称');
+      presetNameInput.focus();
+      return;
+    }
+    var lat = parseNum(latInput);
+    var lon = parseNum(lonInput);
+    var acc = parseNum(accInput);
+    var radius = parseNum(radiusInput);
+    if (!finite(lat) || !finite(lon)) return toast('请先选择位置或填写经纬度');
+    if (lat < -90 || lat > 90) return toast('纬度必须在 -90 到 90 之间');
+    if (lon < -180 || lon > 180) return toast('经度必须在 -180 到 180 之间');
+    if (!finite(acc) || acc <= 0) acc = 25;
+    acc = Math.max(1, Math.round(acc));
+    if (!finite(radius) || radius < 0) radius = 0;
+
+    addPresetBtn.disabled = true;
+    addPresetBtn.textContent = '收藏中…';
+    locationsRequest('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: name,
+        latitude: lat,
+        longitude: lon,
+        accuracy: acc,
+        randomRadius: radius
+      })
+    })
+      .then(function (d) {
+        if (d && d.success && Array.isArray(d.locations)) {
+          presets = d.locations;
+          presetNameInput.value = '';
+          lastAutoPresetName = '';
+          renderPresets();
+          toast('已收藏：' + name);
+        } else {
+          toast((d && d.error) ? d.error : '收藏失败', 3000);
+        }
+      })
+      .catch(function (err) {
+        if (err && err.message === 'unauthorized') return;
+        toast('收藏失败：网络错误', 3000);
+      })
+      .then(function () {
+        addPresetBtn.disabled = false;
+        addPresetBtn.textContent = '收藏当前点';
+      });
+  }
+
+  function deletePreset(loc, btn) {
+    if (!window.confirm('确定删除常用地址「' + loc.name + '」？')) return;
+    if (btn) btn.disabled = true;
+    locationsRequest('?id=' + encodeURIComponent(loc.id), { method: 'DELETE' })
+      .then(function (d) {
+        if (d && d.success && Array.isArray(d.locations)) {
+          presets = d.locations;
+          renderPresets();
+          toast('已删除：' + loc.name);
+        } else {
+          toast((d && d.error) ? d.error : '删除失败', 3000);
+        }
+      })
+      .catch(function (err) {
+        if (err && err.message === 'unauthorized') return;
+        toast('删除失败：网络错误', 3000);
+      })
+      .then(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
   function initAuth() {
     if (!logoutBtn) return;
     fetch('/auth/status', { cache: 'no-store', credentials: 'same-origin' })
@@ -366,12 +707,16 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
           setInputs(lat, lon, 6);
           accInput.value = acc;
           radiusInput.value = radius;
+          activeCoords = { lat: lat, lon: lon };
+          renderPresets();
           updateMarker(true);
           if (hasMap && map) map.setView([lat, lon], Math.max(map.getZoom(), 13));
           setStatus('当前已保存：经度 ' + lon.toFixed(6) + '，纬度 ' + lat.toFixed(6) +
             '，精度 ' + acc + ' 米' + (radius > 0 ? '，扰动 ' + radius + ' 米' : '') + '。', 'ok');
           if (showToast) toast('已读取当前坐标');
         } else {
+          activeCoords = null;
+          renderPresets();
           setStatus('尚未设置坐标（透传模式：不改写定位响应，使用真实定位）。', 'warn');
           if (showToast) toast('尚未设置坐标');
         }
@@ -382,7 +727,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
       });
   }
 
-  function save() {
+  function save(presetLabel) {
     var lat = parseNum(latInput);
     var lon = parseNum(lonInput);
     var acc = parseNum(accInput);
@@ -405,10 +750,13 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
         if (d && d.success) {
           accInput.value = acc;
           radiusInput.value = radius;
-          setStatus('已保存：经度 ' + Number(lon).toFixed(6) + '，纬度 ' + Number(lat).toFixed(6) +
+          activeCoords = { lat: lat, lon: lon };
+          renderPresets();
+          var labelPrefix = presetLabel ? ('「' + presetLabel + '」') : '';
+          setStatus('已保存' + labelPrefix + '：经度 ' + Number(lon).toFixed(6) + '，纬度 ' + Number(lat).toFixed(6) +
             '，精度 ' + acc + ' 米' + (radius > 0 ? '，扰动 ' + radius + ' 米' : '') +
             '。请按下方顺序刷新定位。', 'ok');
-          toast('坐标已保存，下次定位生效');
+          toast(presetLabel ? ('已切换到：' + presetLabel) : '坐标已保存，下次定位生效');
         } else {
           var msg = (d && d.error) ? d.error : '保存失败';
           setStatus('保存失败：' + msg, 'err');
@@ -432,6 +780,8 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
       .then(function (d) {
         if (d && d.success) {
           radiusInput.value = 0;
+          activeCoords = null;
+          renderPresets();
           setStatus('已清除坐标：当前为透传模式，定位响应不再被改写。', 'ok');
           toast('已清除，恢复真实定位');
         } else {
@@ -464,6 +814,11 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
         setInputs(lat, lon, 6);
         updateMarker(false);
         if (hasMap && map) map.setView([lat, lon], 15);
+        var curPresetName = presetNameInput.value.trim();
+        if (!curPresetName || curPresetName === lastAutoPresetName) {
+          presetNameInput.value = q.slice(0, 64);
+          lastAutoPresetName = presetNameInput.value;
+        }
         setStatus('已定位到：' + String(p.display_name || q).slice(0, 80), '');
         toast('已选择：' + String(p.display_name || q).slice(0, 30));
       })
@@ -476,12 +831,16 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
       });
   }
 
-  saveBtn.addEventListener('click', save);
+  saveBtn.addEventListener('click', function () { save(); });
   queryBtn.addEventListener('click', function () { queryActive(true); });
   clearBtn.addEventListener('click', clearSaved);
   searchBtn.addEventListener('click', searchPlace);
   searchInput.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); searchPlace(); }
+  });
+  addPresetBtn.addEventListener('click', addPreset);
+  presetNameInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); addPreset(); }
   });
 
   if (logoutBtn) logoutBtn.addEventListener('click', logout);
@@ -489,6 +848,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   initAuth();
   initMap();
   queryActive(false);
+  loadPresets();
 })();
 </script>
 </body>

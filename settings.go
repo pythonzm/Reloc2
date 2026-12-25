@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -12,7 +15,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+const (
+	maxSavedLocations  = 200
+	maxLocationNameLen = 64
+)
+
+var errLocationNotFound = errors.New("地址不存在")
 
 // targetState mirrors the persisted wloc_settings object. Nil pointers mean
 // "no target saved" (passthrough mode, matching wloc.js).
@@ -20,12 +31,23 @@ import (
 // suffix produced by wloc-settings.js regardless of the host timezone.
 var utcPlus8 = time.FixedZone("UTC+8", 8*60*60)
 
+type savedLocation struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Longitude    float64 `json:"longitude"`
+	Latitude     float64 `json:"latitude"`
+	Accuracy     int     `json:"accuracy"`
+	RandomRadius float64 `json:"randomRadius"`
+	CreatedAt    string  `json:"createdAt,omitempty"`
+}
+
 type targetState struct {
-	Longitude    *float64 `json:"longitude"`
-	Latitude     *float64 `json:"latitude"`
-	Accuracy     int      `json:"accuracy"`
-	RandomRadius float64  `json:"randomRadius"`
-	UpdatedAt    string   `json:"updatedAt,omitempty"`
+	Longitude      *float64        `json:"longitude"`
+	Latitude       *float64        `json:"latitude"`
+	Accuracy       int             `json:"accuracy"`
+	RandomRadius   float64         `json:"randomRadius"`
+	UpdatedAt      string          `json:"updatedAt,omitempty"`
+	SavedLocations []savedLocation `json:"savedLocations,omitempty"`
 }
 
 type stateStore struct {
@@ -60,19 +82,63 @@ func (s *stateStore) load() {
 		s.logf("[RELOC] 解析状态文件 %s 失败: %v", s.path, err)
 		return
 	}
-	if st.Latitude == nil || st.Longitude == nil ||
-		math.IsNaN(*st.Latitude) || math.IsNaN(*st.Longitude) ||
-		*st.Latitude < -90 || *st.Latitude > 90 || *st.Longitude < -180 || *st.Longitude > 180 {
-		return
+	var loaded targetState
+	if len(st.SavedLocations) > 0 {
+		locs := make([]savedLocation, 0, len(st.SavedLocations))
+		for _, loc := range st.SavedLocations {
+			if len(locs) >= maxSavedLocations {
+				break
+			}
+			loc.ID = strings.TrimSpace(loc.ID)
+			loc.Name = strings.TrimSpace(loc.Name)
+			if loc.ID == "" || loc.Name == "" {
+				continue
+			}
+			if utf8.RuneCountInString(loc.Name) > maxLocationNameLen {
+				runes := []rune(loc.Name)
+				loc.Name = string(runes[:maxLocationNameLen])
+			}
+			if math.IsNaN(loc.Latitude) || math.IsNaN(loc.Longitude) ||
+				math.IsInf(loc.Latitude, 0) || math.IsInf(loc.Longitude, 0) ||
+				loc.Latitude < -90 || loc.Latitude > 90 || loc.Longitude < -180 || loc.Longitude > 180 {
+				continue
+			}
+			if loc.Accuracy <= 0 {
+				loc.Accuracy = 25
+			}
+			if loc.RandomRadius < 0 || math.IsNaN(loc.RandomRadius) || math.IsInf(loc.RandomRadius, 0) {
+				loc.RandomRadius = 0
+			}
+			locs = append(locs, loc)
+		}
+		if len(locs) > 0 {
+			loaded.SavedLocations = locs
+		}
 	}
-	if st.Accuracy <= 0 {
-		st.Accuracy = 25
+	hasValidTarget := st.Latitude != nil && st.Longitude != nil &&
+		!math.IsNaN(*st.Latitude) && !math.IsNaN(*st.Longitude) &&
+		!math.IsInf(*st.Latitude, 0) && !math.IsInf(*st.Longitude, 0) &&
+		*st.Latitude >= -90 && *st.Latitude <= 90 && *st.Longitude >= -180 && *st.Longitude <= 180
+	if hasValidTarget {
+		loaded.Longitude = st.Longitude
+		loaded.Latitude = st.Latitude
+		loaded.Accuracy = st.Accuracy
+		if loaded.Accuracy <= 0 {
+			loaded.Accuracy = 25
+		}
+		loaded.RandomRadius = st.RandomRadius
+		if loaded.RandomRadius < 0 || math.IsNaN(loaded.RandomRadius) || math.IsInf(loaded.RandomRadius, 0) {
+			loaded.RandomRadius = 0
+		}
+		loaded.UpdatedAt = st.UpdatedAt
 	}
-	if st.RandomRadius < 0 || math.IsNaN(st.RandomRadius) || math.IsInf(st.RandomRadius, 0) {
-		st.RandomRadius = 0
+	s.state = loaded
+	if hasValidTarget {
+		s.logf("[RELOC] 已加载坐标: lon=%.6f lat=%.6f acc=%d radius=%.1f", *loaded.Longitude, *loaded.Latitude, loaded.Accuracy, loaded.RandomRadius)
 	}
-	s.state = st
-	s.logf("[RELOC] 已加载坐标: lon=%.6f lat=%.6f acc=%d radius=%.1f", *st.Longitude, *st.Latitude, st.Accuracy, st.RandomRadius)
+	if len(loaded.SavedLocations) > 0 {
+		s.logf("[RELOC] 已加载常用地址: %d 个", len(loaded.SavedLocations))
+	}
 }
 
 // Target returns the stored target, or ok=false in passthrough mode.
@@ -101,6 +167,11 @@ func (s *stateStore) Snapshot() targetState {
 	if st.Latitude != nil {
 		v := *st.Latitude
 		st.Latitude = &v
+	}
+	if len(st.SavedLocations) > 0 {
+		st.SavedLocations = append([]savedLocation(nil), st.SavedLocations...)
+	} else {
+		st.SavedLocations = nil
 	}
 	return st
 }
@@ -140,8 +211,101 @@ func (s *stateStore) Save(lon, lat float64, acc int, radius *float64) error {
 func (s *stateStore) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state = targetState{}
+	s.state = targetState{SavedLocations: s.state.SavedLocations}
 	return s.persistLocked()
+}
+
+func (s *stateStore) copyLocationsLocked() []savedLocation {
+	out := make([]savedLocation, len(s.state.SavedLocations))
+	copy(out, s.state.SavedLocations)
+	return out
+}
+
+func (s *stateStore) ListLocations() []savedLocation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.copyLocationsLocked()
+}
+
+func (s *stateStore) AddLocation(name string, lon, lat float64, acc int, radius float64) (savedLocation, []savedLocation, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return savedLocation{}, nil, errors.New("请输入地址名称")
+	}
+	if utf8.RuneCountInString(name) > maxLocationNameLen {
+		return savedLocation{}, nil, errors.New("地址名称不能超过 64 个字符")
+	}
+	if math.IsNaN(lon) || math.IsNaN(lat) || math.IsInf(lon, 0) || math.IsInf(lat, 0) {
+		return savedLocation{}, nil, errors.New("坐标无效")
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return savedLocation{}, nil, errors.New("坐标超出范围")
+	}
+	if acc <= 0 {
+		acc = 25
+	}
+	if math.IsNaN(radius) || math.IsInf(radius, 0) || radius < 0 {
+		radius = 0
+	}
+	var rawID [8]byte
+	if _, err := rand.Read(rawID[:]); err != nil {
+		return savedLocation{}, nil, err
+	}
+	loc := savedLocation{
+		ID:           hex.EncodeToString(rawID[:]),
+		Name:         name,
+		Longitude:    lon,
+		Latitude:     lat,
+		Accuracy:     acc,
+		RandomRadius: radius,
+		CreatedAt:    time.Now().In(utcPlus8).Format("2006-01-02T15:04:05.000-07:00"),
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.SavedLocations) >= maxSavedLocations {
+		return savedLocation{}, nil, errors.New("常用地址数量已达上限")
+	}
+	prev := s.state.SavedLocations
+	next := make([]savedLocation, 0, len(prev)+1)
+	next = append(next, loc)
+	next = append(next, prev...)
+	s.state.SavedLocations = next
+	if err := s.persistLocked(); err != nil {
+		s.state.SavedLocations = prev
+		return savedLocation{}, nil, err
+	}
+	s.logf("[RELOC] 已收藏常用地址: %s (lon=%.6f lat=%.6f acc=%d radius=%.1f)", loc.Name, loc.Longitude, loc.Latitude, loc.Accuracy, loc.RandomRadius)
+	return loc, s.copyLocationsLocked(), nil
+}
+
+func (s *stateStore) DeleteLocation(id string) ([]savedLocation, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("缺少 id 参数")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, loc := range s.state.SavedLocations {
+		if loc.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, errLocationNotFound
+	}
+	prev := s.state.SavedLocations
+	next := make([]savedLocation, 0, len(prev)-1)
+	next = append(next, prev[:idx]...)
+	next = append(next, prev[idx+1:]...)
+	s.state.SavedLocations = next
+	if err := s.persistLocked(); err != nil {
+		s.state.SavedLocations = prev
+		return nil, err
+	}
+	return s.copyLocationsLocked(), nil
 }
 
 func (s *stateStore) persistLocked() error {
@@ -313,4 +477,124 @@ func (s *server) handleSettingsHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+func addLocationsHeaders(h http.Header) {
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "Authorization, X-Reloc-Token, Content-Type, *")
+	h.Set("Cache-Control", "no-store")
+}
+
+func (s *server) handleLocationsHTTP(w http.ResponseWriter, r *http.Request) {
+	addLocationsHeaders(w.Header())
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if s.auth.Enabled() && !s.auth.isAuthenticated(r) {
+		s.auth.writeUnauthorizedJSON(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		writeJSONResponse(w, r, http.StatusOK, map[string]any{
+			"success":   true,
+			"locations": s.store.ListLocations(),
+		})
+	case http.MethodPost:
+		var raw []byte
+		if r.Body != nil {
+			var err error
+			raw, err = io.ReadAll(io.LimitReader(r.Body, 16384))
+			if err != nil {
+				writeJSONResponse(w, r, http.StatusBadRequest, map[string]any{"success": false, "error": "读取请求体失败"})
+				return
+			}
+		}
+		var reqBody struct {
+			Name         string   `json:"name"`
+			Longitude    *float64 `json:"longitude"`
+			Lon          *float64 `json:"lon"`
+			Latitude     *float64 `json:"latitude"`
+			Lat          *float64 `json:"lat"`
+			Accuracy     *float64 `json:"accuracy"`
+			Acc          *float64 `json:"acc"`
+			RandomRadius *float64 `json:"randomRadius"`
+		}
+		if err := json.Unmarshal(raw, &reqBody); err != nil {
+			writeJSONResponse(w, r, http.StatusBadRequest, map[string]any{"success": false, "error": "请求 JSON 无效"})
+			return
+		}
+		lonPtr := reqBody.Longitude
+		if lonPtr == nil {
+			lonPtr = reqBody.Lon
+		}
+		latPtr := reqBody.Latitude
+		if latPtr == nil {
+			latPtr = reqBody.Lat
+		}
+		if lonPtr == nil || latPtr == nil {
+			writeJSONResponse(w, r, http.StatusBadRequest, map[string]any{"success": false, "error": "缺少经纬度参数"})
+			return
+		}
+		acc := 25
+		accPtr := reqBody.Accuracy
+		if accPtr == nil {
+			accPtr = reqBody.Acc
+		}
+		if accPtr != nil && !math.IsNaN(*accPtr) && !math.IsInf(*accPtr, 0) && *accPtr > 0 {
+			acc = int(math.Round(*accPtr))
+			if acc <= 0 {
+				acc = 25
+			}
+		}
+		radius := 0.0
+		if reqBody.RandomRadius != nil {
+			radius = *reqBody.RandomRadius
+		}
+		loc, list, err := s.store.AddLocation(reqBody.Name, *lonPtr, *latPtr, acc, radius)
+		if err != nil {
+			writeJSONResponse(w, r, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSONResponse(w, r, http.StatusOK, map[string]any{
+			"success":   true,
+			"location":  loc,
+			"locations": list,
+		})
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" && r.Body != nil {
+			if raw, err := io.ReadAll(io.LimitReader(r.Body, 4096)); err == nil && len(raw) > 0 {
+				var delBody struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(raw, &delBody) == nil {
+					id = strings.TrimSpace(delBody.ID)
+				}
+			}
+		}
+		if id == "" {
+			writeJSONResponse(w, r, http.StatusBadRequest, map[string]any{"success": false, "error": "缺少 id 参数"})
+			return
+		}
+		list, err := s.store.DeleteLocation(id)
+		if err != nil {
+			if errors.Is(err, errLocationNotFound) {
+				writeJSONResponse(w, r, http.StatusNotFound, map[string]any{"success": false, "error": err.Error()})
+				return
+			}
+			writeJSONResponse(w, r, http.StatusInternalServerError, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSONResponse(w, r, http.StatusOK, map[string]any{
+			"success":   true,
+			"locations": list,
+		})
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST, DELETE, OPTIONS")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
