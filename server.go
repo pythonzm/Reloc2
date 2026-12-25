@@ -29,6 +29,7 @@ var defaultInterceptHosts = []string{
 type serverConfig struct {
 	transparent bool
 	control     bool
+	uiToken     string
 	hosts       []string
 	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
 	rootCAs     *x509.CertPool
@@ -42,6 +43,8 @@ type server struct {
 	chains    *chainCache
 	transport *http.Transport
 	store     *stateStore
+	auth      *uiAuth
+	uiMux     http.Handler
 	lanIP     string
 	log       *log.Logger
 }
@@ -74,6 +77,8 @@ func newServer(cfg serverConfig, store *stateStore) (*server, error) {
 			s.intercept[n] = true
 		}
 	}
+	s.auth = newUIAuth(cfg.uiToken)
+	s.uiMux = s.buildUIHandler()
 	s.lanIP = detectLANIP()
 	s.chains = newChainCache(s.fetchChain, time.Hour)
 	// Origin connections are deliberately not pooled: Apple's edge closes idle
@@ -285,21 +290,13 @@ func (s *server) handlePlainHTTP(conn net.Conn, br *bufio.Reader, req *http.Requ
 	}
 	host := hostOnly(authority)
 	if s.isPageHost(host) {
-		_ = req.Body.Close()
-		switch req.URL.Path {
-		case "/reloc-settings/save":
-			resp := s.settingsResponse(req)
-			resp.Close = true
-			_ = resp.Write(conn)
-		case "/", "/index.html":
-			resp := s.pageResponse(req)
-			resp.Close = true
-			_ = resp.Write(conn)
-		case "/favicon.ico":
-			writeHTTPError(conn, http.StatusNoContent, "No Content")
-		default:
-			writeHTTPError(conn, http.StatusNotFound, "Not Found")
+		defer req.Body.Close()
+		if req.RemoteAddr == "" && conn.RemoteAddr() != nil {
+			req.RemoteAddr = conn.RemoteAddr().String()
 		}
+		resp := serveHTTPToResponse(req, s.uiHandler())
+		resp.Close = true
+		_ = resp.Write(conn)
 		return
 	}
 
@@ -369,6 +366,13 @@ func (s *server) serveMITMHTTP(conn net.Conn, host string) {
 		s.log.Printf("MITM %s %s %s", host, req.Method, req.URL.RequestURI())
 
 		if isSettingsHost(host) && req.URL.Path == "/reloc-settings/save" {
+			if req.RemoteAddr == "" && conn.RemoteAddr() != nil {
+				req.RemoteAddr = conn.RemoteAddr().String()
+			}
+			if req.Body != nil {
+				_, _ = io.Copy(io.Discard, req.Body)
+				_ = req.Body.Close()
+			}
 			resp := s.settingsResponse(req)
 			resp.Request = req
 			resp.Close = req.Close

@@ -165,6 +165,7 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 | --- | --- | --- |
 | `-addr` | `0.0.0.0:8463` | 代理监听地址（透明模式下为原始 TLS 监听地址） |
 | `-ui` | `0.0.0.0:8464` | 选点页与设置 API 独立监听地址；传空字符串可关闭 |
+| `-ui-token` | 空（不启用） | Web 选点页与设置 API 访问密码/令牌（也可通过环境变量 `RELOC_UI_TOKEN` 设置，CLI 参数优先） |
 | `-state` | `reloc-state.json` | 目标坐标持久化 JSON 文件路径 |
 | `-transparent` | `false` | 透明模式：按 TLS ClientHello SNI 选择 MITM 或直通 |
 | `-control` | `false` | 对照调试模式：发送可解析的自签名叶证书（正常系统会拒绝） |
@@ -183,6 +184,15 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 - 可直接访问 `-ui` 端口（`/`、`/index.html`、`/healthz`、`/reloc-settings/save`）；
 - 经代理以明文 HTTP 访问 `reloc.setup`、`reloc.local`、`reloc`、`localhost`、`127.0.0.1` 或本机局域网 IP 时同样本地返回；
 - 经代理 MITM 访问 `https://gs-loc.apple.com/reloc-settings/save` 或 `https://gs-loc-cn.apple.com/reloc-settings/save` 时也会本地应答。
+
+### Web 与 API 认证（可选）
+
+传入 `-ui-token <密码>` 或设置环境变量 `RELOC_UI_TOKEN=<密码>` 后，将启用单密码/Token 认证（CLI 参数优先于环境变量，均为空时不启用，保持向后兼容）：
+
+- **覆盖范围**：保护 `-ui` 端口、代理明文访问的 `reloc.setup` 等页面域名，以及 MITM 下的 `/reloc-settings/save`；`/healthz` 保持公开，`/clls/wloc` 定位改写不受影响。
+- **浏览器登录**：未登录访问 `/` 或 `/index.html` 会跳转至 `/login`，验证通过后下发 `HttpOnly`、`SameSite=Strict` 会话 Cookie（明文 HTTP 不设 `Secure`，HTTPS 或 `X-Forwarded-Proto: https` 时自动启用 `Secure`），有效期 7 天，点击页面右上角「退出登录」或调用 `POST /logout` 即可注销。
+- **脚本 / 快捷指令调用**：支持请求头 `Authorization: Bearer <token>` 或 `X-Reloc-Token: <token>`（不接受 URL query 传参，避免密码出现在请求日志中）。
+- **认证状态与防爆破**：`GET /auth/status` 返回 `{"authEnabled":...,"authenticated":...}`；同一 IP 在 1 分钟内连续失败超过 10 次将返回 `429`。
 
 状态文件（`reloc-state.json`）示例：
 
@@ -237,8 +247,10 @@ reloc-revived/
 ├── server.go            # 证书链缓存、CONNECT / 明文代理、MITM 与透明模式
 ├── clienthello.go       # TLS ClientHello 读取与 SNI 解析
 ├── settings.go          # 状态持久化与 /reloc-settings/save API
-├── page.go              # 内嵌选点页与独立 UI 端口路由
+├── auth.go              # Web/API 单密码认证、会话管理与限流
+├── page.go              # 内嵌选点/登录页与统一 UI 路由
 ├── web/index.html       # 选点页面（Leaflet CDN + OSM + Nominatim）
+├── web/login.html       # 登录页面（零外链）
 ├── surge/               # Surge 分流模块与说明（reloc-revived.sgmodule / README.md）
 ├── *_test.go            # 单元、E2E 与可选差分测试
 ├── LICENSE              # AGPL-3.0
@@ -248,7 +260,7 @@ reloc-revived/
 
 ## 注意事项与限制
 
-- **无鉴权**：代理、页面与 API 默认监听 `0.0.0.0` 且无认证，**请勿直接暴露至公网**；务必配合 Tailscale / WireGuard 或防火墙白名单，或改用 `127.0.0.1` 绑定。
+- **鉴权**：Web 选点页与设置 API 可通过 `-ui-token` 或 `RELOC_UI_TOKEN` 开启认证；**代理端口（`:8463`）本身仍无鉴权，请勿直接暴露至公网**；务必配合 Tailscale / WireGuard 或防火墙白名单，或改用 `127.0.0.1` 绑定。
 - **外网依赖**：选点页地图与搜索依赖 unpkg（Leaflet 1.9.4）、OpenStreetMap 与 Nominatim；不可达时仍可手动填写经纬度保存。
 - **定位范围**：仅影响 Wi‑Fi / 基站网络定位，刷新时请确保飞行模式下 Wi‑Fi 与蓝牙均已关闭。
 

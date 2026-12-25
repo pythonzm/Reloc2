@@ -32,8 +32,21 @@ header {
   max-width: 640px;
   margin: 0 auto;
 }
+.header-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.header-title { min-width: 0; }
 header h1 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
 header p { margin-top: 4px; font-size: 12px; color: var(--gray); }
+.logout-btn {
+  padding: 7px 12px;
+  font-size: 13px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 #map { height: 42vh; min-height: 240px; width: 100%; background: #dfe3ea; }
 #mapFallback {
   display: none;
@@ -153,8 +166,13 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
 </head>
 <body>
 <header>
-  <h1>Reloc(SSL By Pass) · 选点</h1>
-  <p>CVE-2026-114015 证书绕过 + Apple 网络定位坐标改写</p>
+  <div class="header-bar">
+    <div class="header-title">
+      <h1>Reloc(SSL By Pass) · 选点</h1>
+      <p>CVE-2026-114015 证书绕过 + Apple 网络定位坐标改写</p>
+    </div>
+    <button id="logoutBtn" class="btn secondary logout-btn" type="button" style="display:none">退出登录</button>
+  </div>
 </header>
 <div id="map"></div>
 <p id="mapFallback">地图组件加载失败，仍可在下方手动输入经纬度并保存。</p>
@@ -216,6 +234,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   var saveBtn = document.getElementById('saveBtn');
   var queryBtn = document.getElementById('queryBtn');
   var clearBtn = document.getElementById('clearBtn');
+  var logoutBtn = document.getElementById('logoutBtn');
   var statusBox = document.getElementById('status');
   var toastEl = document.getElementById('toast');
   var toastTimer = null;
@@ -297,8 +316,43 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   lonInput.addEventListener('input', function () { updateMarker(false); });
 
   function apiRequest(query) {
-    return fetch(API + (query ? '?' + query : ''), { method: 'GET', cache: 'no-store' })
-      .then(function (r) { return r.json(); });
+    return fetch(API + (query ? '?' + query : ''), {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin'
+    }).then(function (r) {
+      if (r.status === 401) {
+        window.location.replace('/login');
+        throw new Error('unauthorized');
+      }
+      return r.json();
+    });
+  }
+
+  function initAuth() {
+    if (!logoutBtn) return;
+    fetch('/auth/status', { cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.authEnabled) return;
+        if (!d.authenticated) {
+          window.location.replace('/login');
+          return;
+        }
+        logoutBtn.style.display = '';
+      })
+      .catch(function () {});
+  }
+
+  function logout() {
+    logoutBtn.disabled = true;
+    fetch('/logout', {
+      method: 'POST',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin'
+    })
+      .then(function () { window.location.replace('/login'); })
+      .catch(function () { window.location.replace('/login'); });
   }
 
   function queryActive(showToast) {
@@ -430,6 +484,9 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     if (e.key === 'Enter') { e.preventDefault(); searchPlace(); }
   });
 
+  if (logoutBtn) logoutBtn.addEventListener('click', logout);
+
+  initAuth();
   initMap();
   queryActive(false);
 })();

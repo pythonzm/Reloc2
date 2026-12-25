@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Reloc">
+<meta name="format-detection" content="telephone=no">
+<title>Reloc(SSL By Pass) · 登录</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%94%92%3C/text%3E%3C/svg%3E">
+<style>
+:root {
+  --blue: #007aff;
+  --red: #ff3b30;
+  --gray: #8e8e93;
+  --bg: #f2f2f7;
+  --card: #ffffff;
+  --text: #1c1c1e;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+}
+.wrap {
+  width: 100%;
+  max-width: 400px;
+  margin: 0 auto;
+}
+header {
+  text-align: center;
+  margin-bottom: 18px;
+}
+.badge {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 12px;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.badge svg { width: 28px; height: 28px; color: var(--blue); }
+header h1 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+header p { margin-top: 6px; font-size: 13px; color: var(--gray); }
+.card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .06);
+}
+label {
+  display: block;
+  font-size: 12px;
+  color: var(--gray);
+  margin-bottom: 6px;
+}
+input[type="password"] {
+  width: 100%;
+  padding: 12px 13px;
+  border: 1px solid #d1d1d6;
+  border-radius: 10px;
+  font-size: 16px;
+  outline: none;
+  background: #fff;
+  color: var(--text);
+  -webkit-appearance: none;
+  appearance: none;
+}
+input[type="password"]:focus { border-color: var(--blue); }
+.btn {
+  width: 100%;
+  margin-top: 14px;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 16px;
+  font-weight: 600;
+  background: var(--blue);
+  color: #fff;
+  cursor: pointer;
+  transition: transform .08s ease, opacity .15s ease;
+}
+.btn:active { transform: scale(.98); opacity: .88; }
+.btn:disabled { opacity: .55; cursor: default; }
+.err-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffeceb;
+  color: #b3261e;
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.hint {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--gray);
+  text-align: center;
+  line-height: 1.5;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="11" width="16" height="10" rx="2"/>
+        <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </svg>
+    </div>
+    <h1>Reloc(SSL By Pass) · 登录</h1>
+    <p>请输入访问密码以管理坐标设置</p>
+  </header>
+  <main class="card">
+    <form id="loginForm" method="post" action="/login">
+      <label for="tokenInput">访问密码 / Token</label>
+      <input id="tokenInput" name="token" type="password" autocomplete="current-password" placeholder="请输入密码" required autofocus>
+      <button id="loginBtn" class="btn" type="submit">登录</button>
+      <!--AUTH_ERROR-->
+      <div id="errBox" class="err-box" role="alert" style="display:none"></div>
+    </form>
+  </main>
+  <p class="hint">密码由服务端 <code>-ui-token</code> 或环境变量 <code>RELOC_UI_TOKEN</code> 配置</p>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var form = document.getElementById('loginForm');
+  var tokenInput = document.getElementById('tokenInput');
+  var loginBtn = document.getElementById('loginBtn');
+  var errBox = document.getElementById('errBox');
+
+  function showError(msg) {
+    errBox.textContent = msg;
+    errBox.style.display = 'block';
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var token = tokenInput.value;
+    if (!token) {
+      showError('请输入密码');
+      tokenInput.focus();
+      return;
+    }
+    errBox.style.display = 'none';
+    loginBtn.disabled = true;
+    loginBtn.textContent = '登录中…';
+    fetch('/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({ token: token })
+    })
+      .then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+      })
+      .then(function (res) {
+        if (res.ok && res.data && res.data.success) {
+          window.location.replace('/');
+          return;
+        }
+        var msg = (res.data && res.data.error) ? res.data.error : '登录失败';
+        showError(msg);
+        tokenInput.select();
+        tokenInput.focus();
+      })
+      .catch(function () {
+        showError('网络错误，请检查服务是否正常运行');
+      })
+      .then(function () {
+        loginBtn.disabled = false;
+        loginBtn.textContent = '登录';
+      });
+  });
+})();
+</script>
+</body>
+</html>

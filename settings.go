@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"math"
 	"net/http"
@@ -285,32 +283,12 @@ func addSettingsHeaders(h http.Header) {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Access-Control-Allow-Origin", "*")
 	h.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	h.Set("Access-Control-Allow-Headers", "*")
+	h.Set("Access-Control-Allow-Headers", "Authorization, X-Reloc-Token, Content-Type, *")
 	h.Set("Cache-Control", "no-store")
 }
 
 func (s *server) settingsResponse(req *http.Request) *http.Response {
-	h := http.Header{}
-	addSettingsHeaders(h)
-	resp := &http.Response{
-		Proto:      "HTTP/1.1",
-		ProtoMajor: 1,
-		ProtoMinor: 1,
-		Header:     h,
-		Request:    req,
-	}
-	if req.Method == http.MethodOptions {
-		resp.Status = "204 No Content"
-		resp.StatusCode = http.StatusNoContent
-		resp.Body = http.NoBody
-		return resp
-	}
-	body, _ := s.store.settingsJSON(req)
-	resp.Status = "200 OK"
-	resp.StatusCode = http.StatusOK
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	resp.ContentLength = int64(len(body))
-	return resp
+	return serveHTTPToResponse(req, http.HandlerFunc(s.handleSettingsHTTP))
 }
 
 func (s *server) handleSettingsHTTP(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +300,10 @@ func (s *server) handleSettingsHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.auth.Enabled() && !s.auth.isAuthenticated(r) {
+		s.auth.writeUnauthorizedJSON(w, r)
 		return
 	}
 	body, _ := s.store.settingsJSON(r)
