@@ -166,6 +166,7 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 | `-addr` | `0.0.0.0:8463` | 代理监听地址（透明模式下为原始 TLS 监听地址） |
 | `-ui` | `0.0.0.0:8464` | 选点页与设置 API 独立监听地址；传空字符串可关闭 |
 | `-ui-token` | 空（不启用） | Web 选点页与设置 API 访问密码/令牌（也可通过环境变量 `RELOC_UI_TOKEN` 设置，CLI 参数优先） |
+| `-amap-key` | 空（使用 OSM） | 高德 **Web服务** API Key（启用高德 POI 精准地点搜索，也可设环境变量 `RELOC_AMAP_KEY`） |
 | `-state` | `reloc-state.json` | 目标坐标持久化 JSON 文件路径 |
 | `-transparent` | `false` | 透明模式：按 TLS ClientHello SNI 选择 MITM 或直通 |
 | `-control` | `false` | 对照调试模式：发送可解析的自签名叶证书（正常系统会拒绝） |
@@ -194,6 +195,12 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 | `GET /reloc-locations` | 返回已收藏的常用地址列表（最新收藏排最前，最多 200 条） |
 | `POST /reloc-locations` | 新增收藏，JSON 请求体支持 `name`、`latitude`/`lat`、`longitude`/`lon`、`accuracy`/`acc`、`randomRadius` |
 | `DELETE /reloc-locations?id=<id>` | 删除指定收藏（也可在 JSON 请求体传 `{"id":"..."}`） |
+
+### 地点搜索 API（`/reloc-search`）与高德地图
+
+- **地图底图**：默认加载**高德矢量图**（免 Key，国内秒开），支持一键切换「高德地图 / 高德卫星 / OSM (海外)」。
+- **坐标自动纠偏**：内置高精度 `GCJ-02 ↔ WGS-84` 双向转换（海外坐标自动原样透传）；在高德底图点选/拖拽或通过高德搜索得到的坐标都会自动转换为 **WGS-84** 保存到设备，展示到高德底图时再自动转回 `GCJ-02`。
+- **高德 POI 搜索**：传入 `-amap-key <Key>` 或设置 `RELOC_AMAP_KEY=<Key>`（需在高德开放平台申请「**Web服务**」类型 Key）后，`GET /reloc-search?q=<关键词>` 会由服务端代理调用高德搜索并返回多条候选结果；无结果（如海外地名）或未配置 Key 时自动回退 OpenStreetMap Nominatim。该接口同样受 `-ui-token` 认证保护。
 
 ### Web 与 API 认证（可选）
 
@@ -256,10 +263,12 @@ reloc-revived/
 ├── reloc.go             # Protobuf 帧解析与坐标改写
 ├── server.go            # 证书链缓存、CONNECT / 明文代理、MITM 与透明模式
 ├── clienthello.go       # TLS ClientHello 读取与 SNI 解析
-├── settings.go          # 状态持久化与 /reloc-settings/save API
+├── settings.go          # 状态持久化与 /reloc-settings/save、/reloc-locations API
+├── coord.go             # GCJ-02 / WGS-84 双向坐标转换
+├── search.go            # /reloc-search 服务端搜索代理（高德 Web 服务 + OSM 回退）
 ├── auth.go              # Web/API 单密码认证、会话管理与限流
 ├── page.go              # 内嵌选点/登录页与统一 UI 路由
-├── web/index.html       # 选点页面（Leaflet CDN + OSM + Nominatim）
+├── web/index.html       # 选点页面（高德/OSM 底图异步加载 + 多候选搜索 + 常用地址）
 ├── web/login.html       # 登录页面（零外链）
 ├── surge/               # Surge 分流模块与说明（reloc-revived.sgmodule / README.md）
 ├── *_test.go            # 单元、E2E 与可选差分测试

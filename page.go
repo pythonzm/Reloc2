@@ -26,6 +26,7 @@ func (s *server) buildUIHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/reloc-settings/save", s.handleSettingsHTTP)
 	mux.HandleFunc("/reloc-locations", s.handleLocationsHTTP)
+	mux.HandleFunc("/reloc-search", s.handleSearchHTTP)
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		s.auth.handleLogin(w, r, loginHTML)
 	})

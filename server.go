@@ -27,26 +27,33 @@ var defaultInterceptHosts = []string{
 }
 
 type serverConfig struct {
-	transparent bool
-	control     bool
-	uiToken     string
-	hosts       []string
-	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
-	rootCAs     *x509.CertPool
-	logger      *log.Logger
+	transparent  bool
+	control      bool
+	uiToken      string
+	amapKey      string
+	amapEndpoint string
+	osmEndpoint  string
+	searchClient *http.Client
+	hosts        []string
+	dial         func(ctx context.Context, network, addr string) (net.Conn, error)
+	rootCAs      *x509.CertPool
+	logger       *log.Logger
 }
 
 type server struct {
-	cfg       serverConfig
-	attacker  tls.Certificate
-	intercept map[string]bool
-	chains    *chainCache
-	transport *http.Transport
-	store     *stateStore
-	auth      *uiAuth
-	uiMux     http.Handler
-	lanIP     string
-	log       *log.Logger
+	cfg          serverConfig
+	attacker     tls.Certificate
+	intercept    map[string]bool
+	chains       *chainCache
+	transport    *http.Transport
+	searchClient *http.Client
+	amapEndpoint string
+	osmEndpoint  string
+	store        *stateStore
+	auth         *uiAuth
+	uiMux        http.Handler
+	lanIP        string
+	log          *log.Logger
 }
 
 func newServer(cfg serverConfig, store *stateStore) (*server, error) {
@@ -77,6 +84,21 @@ func newServer(cfg serverConfig, store *stateStore) (*server, error) {
 			s.intercept[n] = true
 		}
 	}
+	amapEndpoint := cfg.amapEndpoint
+	if amapEndpoint == "" {
+		amapEndpoint = defaultAmapEndpoint
+	}
+	osmEndpoint := cfg.osmEndpoint
+	if osmEndpoint == "" {
+		osmEndpoint = defaultOSMEndpoint
+	}
+	searchClient := cfg.searchClient
+	if searchClient == nil {
+		searchClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	s.amapEndpoint = amapEndpoint
+	s.osmEndpoint = osmEndpoint
+	s.searchClient = searchClient
 	s.auth = newUIAuth(cfg.uiToken)
 	s.uiMux = s.buildUIHandler()
 	s.lanIP = detectLANIP()

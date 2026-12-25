@@ -17,6 +17,7 @@ func main() {
 	addr := flag.String("addr", "0.0.0.0:8463", "监听地址（HTTP 代理 / 透明模式）")
 	uiAddr := flag.String("ui", "0.0.0.0:8464", "选点页面与设置 API 监听地址（留空关闭独立 UI 端口）")
 	uiToken := flag.String("ui-token", "", "Web 选点页面与设置 API 访问密码/令牌（也可设环境变量 RELOC_UI_TOKEN；留空关闭认证）")
+	amapKey := flag.String("amap-key", "", "高德 Web 服务 API Key（用于国内精准地点搜索，也可设环境变量 RELOC_AMAP_KEY）")
 	statePath := flag.String("state", "reloc-state.json", "目标坐标状态文件路径")
 	transparent := flag.Bool("transparent", false, "透明模式：直接接受被重定向的 TLS 连接，按 SNI 选择目标")
 	control := flag.Bool("control", false, "调试：使用可解析的自签名叶证书而不是畸形叶证书")
@@ -29,12 +30,19 @@ func main() {
 	}
 	authEnabled := token != ""
 
+	amap := *amapKey
+	if amap == "" {
+		amap = os.Getenv("RELOC_AMAP_KEY")
+	}
+	amapEnabled := amap != ""
+
 	log.SetFlags(log.LstdFlags)
 	store := newStateStore(*statePath, log.Printf)
 	srv, err := newServer(serverConfig{
 		transparent: *transparent,
 		control:     *control,
 		uiToken:     token,
+		amapKey:     amap,
 		logger:      log.Default(),
 	}, store)
 	if err != nil {
@@ -83,10 +91,11 @@ func main() {
 	} else {
 		uiPort = portOf(*uiAddr)
 	}
-	log.Printf("RELOC 复活代理已启动：%s 模式，代理端口 %s，选点页面端口 %s，Web 认证：%s",
+	log.Printf("RELOC 复活代理已启动：%s 模式，代理端口 %s，选点页面端口 %s，Web 认证：%s，高德搜索：%s",
 		map[bool]string{true: "透明", false: "HTTP 代理"}[*transparent], proxyPort, uiPort,
-		map[bool]string{true: "已启用", false: "未启用"}[authEnabled])
-	printInstructions(srv.lanIP, proxyPort, uiPort, *transparent, *control, authEnabled)
+		map[bool]string{true: "已启用", false: "未启用"}[authEnabled],
+		map[bool]string{true: "已启用", false: "未启用"}[amapEnabled])
+	printInstructions(srv.lanIP, proxyPort, uiPort, *transparent, *control, authEnabled, amapEnabled)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -106,7 +115,7 @@ func portOf(addr string) string {
 	return port
 }
 
-func printInstructions(ip, proxyPort, uiPort string, transparent, control, authEnabled bool) {
+func printInstructions(ip, proxyPort, uiPort string, transparent, control, authEnabled, amapEnabled bool) {
 	if ip == "" {
 		ip = "127.0.0.1"
 	}
@@ -140,6 +149,11 @@ func printInstructions(ip, proxyPort, uiPort string, transparent, control, authE
 	}
 	if authEnabled {
 		fmt.Fprintf(os.Stderr, " Web 认证：已启用（访问页面需输入密码；API 支持 Bearer / X-Reloc-Token 请求头）\n")
+	}
+	if amapEnabled {
+		fmt.Fprintf(os.Stderr, " 地点搜索：高德 Web 服务（已启用，无结果时自动回退 OSM）\n")
+	} else {
+		fmt.Fprintf(os.Stderr, " 地点搜索：OpenStreetMap Nominatim（可通过 -amap-key 启用高德搜索）\n")
 	}
 	fmt.Fprintf(os.Stderr, " 设置 API 路径：/reloc-settings/save（支持 save / query / clear）\n")
 	fmt.Fprintf(os.Stderr, " 按 Ctrl-C 退出\n\n")
