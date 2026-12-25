@@ -172,7 +172,7 @@ func (s *server) searchNominatim(ctx context.Context, query string) ([]searchRes
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "reloc-revived/1.0")
+	req.Header.Set("User-Agent", "Reloc-Revived/1.0 (+https://github.com/pythonzm/Reloc2)")
 	resp, err := s.searchClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 OSM 搜索失败: %w", err)
@@ -266,8 +266,9 @@ func (s *server) handleSearchHTTP(w http.ResponseWriter, r *http.Request) {
 		results, err := s.searchAmap(ctx, query)
 		if err != nil {
 			writeJSONResponse(w, r, http.StatusBadGateway, map[string]any{
-				"success": false,
-				"error":   err.Error(),
+				"success":  false,
+				"provider": "amap",
+				"error":    err.Error(),
 			})
 			return
 		}
@@ -284,8 +285,9 @@ func (s *server) handleSearchHTTP(w http.ResponseWriter, r *http.Request) {
 	results, err := s.searchNominatim(ctx, query)
 	if err != nil {
 		writeJSONResponse(w, r, http.StatusBadGateway, map[string]any{
-			"success": false,
-			"error":   err.Error(),
+			"success":  false,
+			"provider": "osm",
+			"error":    err.Error(),
 		})
 		return
 	}

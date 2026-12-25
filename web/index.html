@@ -143,10 +143,17 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 7px 10px;
   background: #f2f2f7;
   font-size: 12px;
   color: var(--gray);
+}
+.search-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .search-close-btn {
   border: none;
@@ -1138,6 +1145,9 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     var lat = Number(p.latitude);
     var lon = Number(p.longitude);
     setInputs(lat, lon, 6);
+    if (outOfChina(lat, lon) && currentLayerName !== 'osm') {
+      switchLayer('osm');
+    }
     updateMarker(true, 15);
     var chosenName = String(p.name || fallbackName || '').trim();
     var curPresetName = presetNameInput.value.trim();
@@ -1151,7 +1161,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     toast('已选择：' + (chosenName || desc).slice(0, 30));
   }
 
-  function renderSearchResults(results, query) {
+  function renderSearchResults(results, query, provider) {
     while (searchResultsEl.firstChild) {
       searchResultsEl.removeChild(searchResultsEl.firstChild);
     }
@@ -1159,13 +1169,26 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     head.className = 'search-results-head';
     var countEl = document.createElement('span');
     countEl.textContent = '找到 ' + results.length + ' 个候选地点';
+    var headActions = document.createElement('div');
+    headActions.className = 'search-head-actions';
+    if (provider === 'amap') {
+      var osmBtn = document.createElement('button');
+      osmBtn.type = 'button';
+      osmBtn.className = 'search-close-btn';
+      osmBtn.textContent = '改用 OSM 搜海外';
+      osmBtn.addEventListener('click', function () {
+        searchPlace('osm');
+      });
+      headActions.appendChild(osmBtn);
+    }
     var closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'search-close-btn';
     closeBtn.textContent = '关闭';
     closeBtn.addEventListener('click', hideSearchResults);
+    headActions.appendChild(closeBtn);
     head.appendChild(countEl);
-    head.appendChild(closeBtn);
+    head.appendChild(headActions);
     searchResultsEl.appendChild(head);
 
     results.forEach(function (item) {
@@ -1200,12 +1223,59 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
     searchResultsEl.style.display = 'block';
   }
 
-  function searchPlace() {
+  function handleSearchResults(results, q, provider) {
+    if (!results.length) {
+      hideSearchResults();
+      toast('未找到：' + q, 3000);
+      return;
+    }
+    if (results.length === 1) {
+      selectSearchResult(results[0], q);
+      return;
+    }
+    renderSearchResults(results, q, provider);
+  }
+
+  function searchNominatimDirect(q) {
+    return fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=zh-CN,zh&q=' + encodeURIComponent(q), {
+      method: 'GET',
+      cache: 'no-store'
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (rows) {
+        var list = Array.isArray(rows) ? rows : [];
+        return list.map(function (p) {
+          var display = String(p.display_name || '').trim();
+          var name = String(p.name || '').trim();
+          if (!name && display) {
+            var comma = display.indexOf(',');
+            var cnComma = display.indexOf('，');
+            var idx = (comma > 0 && cnComma > 0) ? Math.min(comma, cnComma) : Math.max(comma, cnComma);
+            name = idx > 0 ? display.slice(0, idx).trim() : display;
+          }
+          return {
+            name: name || q,
+            address: display,
+            latitude: Number(p.lat),
+            longitude: Number(p.lon),
+            source: 'osm'
+          };
+        }).filter(function (item) {
+          return finite(item.latitude) && finite(item.longitude);
+        });
+      });
+  }
+
+  function searchPlace(forceProvider) {
     var q = searchInput.value.trim();
     if (!q) return toast('请输入要搜索的地点');
+    var provider = (typeof forceProvider === 'string' && forceProvider) ? forceProvider : (currentLayerName === 'osm' ? 'osm' : 'auto');
     searchBtn.disabled = true;
     searchBtn.textContent = '搜索中…';
-    fetch(SEARCH_API + '?q=' + encodeURIComponent(q), {
+    fetch(SEARCH_API + '?q=' + encodeURIComponent(q) + '&provider=' + encodeURIComponent(provider), {
       method: 'GET',
       cache: 'no-store',
       credentials: 'same-origin'
@@ -1220,26 +1290,35 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
       .then(function (res) {
         var d = res.data;
         if (!res.ok || !d || !d.success) {
+          if (provider === 'osm' || (d && d.provider === 'osm')) {
+            return searchNominatimDirect(q).then(function (directResults) {
+              handleSearchResults(directResults, q, 'osm');
+            }).catch(function () {
+              hideSearchResults();
+              var msg = (d && d.error) ? d.error : 'OSM 搜索失败';
+              setStatus('搜索失败：' + msg + '（浏览器直连 OSM 也失败，请检查代理或网络）', 'err');
+              toast('OSM 搜索失败，请检查网络', 3500);
+            });
+          }
           hideSearchResults();
-          var msg = (d && d.error) ? d.error : '搜索失败';
-          setStatus('搜索失败：' + msg, 'err');
-          toast(msg, 3500);
+          var errMsg = (d && d.error) ? d.error : '搜索失败';
+          setStatus('搜索失败：' + errMsg, 'err');
+          toast(errMsg, 3500);
           return;
         }
         var results = Array.isArray(d.results) ? d.results : [];
-        if (!results.length) {
-          hideSearchResults();
-          toast('未找到：' + q, 3000);
-          return;
-        }
-        if (results.length === 1) {
-          selectSearchResult(results[0], q);
-          return;
-        }
-        renderSearchResults(results, q);
+        handleSearchResults(results, q, d.provider || provider);
       })
       .catch(function (err) {
         if (err && err.message === 'unauthorized') return;
+        if (provider === 'osm') {
+          return searchNominatimDirect(q).then(function (directResults) {
+            handleSearchResults(directResults, q, 'osm');
+          }).catch(function () {
+            hideSearchResults();
+            toast('搜索失败，请检查网络或手动输入经纬度', 3000);
+          });
+        }
         hideSearchResults();
         toast('搜索失败，请检查网络或手动输入经纬度', 3000);
       })
@@ -1252,7 +1331,7 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px 28px; }
   saveBtn.addEventListener('click', function () { save(); });
   queryBtn.addEventListener('click', function () { queryActive(true); });
   clearBtn.addEventListener('click', clearSaved);
-  searchBtn.addEventListener('click', searchPlace);
+  searchBtn.addEventListener('click', function () { searchPlace(); });
   searchInput.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); searchPlace(); }
   });

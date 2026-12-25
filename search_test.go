@@ -194,7 +194,7 @@ func TestSearchEndpoints(t *testing.T) {
 		t.Fatalf("after forced osm calls amap=%d osm=%d, want 2,2", amapCalls, osmCalls)
 	}
 
-	// Amap key platform mismatch (10009) returns 502 with helpful Chinese message.
+	// Amap key platform mismatch (10009) returns 502 with provider=amap and helpful Chinese message.
 	_, badUI := newSearchTestServer(t, "", "bad-js-key", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":"0","info":"USERKEY_PLAT_NOMATCH","infocode":"10009"}`))
 	}, osmOK)
@@ -203,8 +203,21 @@ func TestSearchEndpoints(t *testing.T) {
 		t.Fatalf("GET bad key search: %v", err)
 	}
 	d = decodeJSONBody(t, resp)
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(d["error"].(string), "Web服务") {
+	if resp.StatusCode != http.StatusBadGateway || d["provider"] != "amap" || !strings.Contains(d["error"].(string), "Web服务") {
 		t.Fatalf("bad key search = %d %v", resp.StatusCode, d)
+	}
+
+	// OSM upstream failure returns 502 with provider=osm so frontend can fall back to direct fetch.
+	_, badOSMUI := newSearchTestServer(t, "", "", nil, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	resp, err = http.Get(badOSMUI.URL + "/reloc-search?provider=osm&q=London")
+	if err != nil {
+		t.Fatalf("GET bad osm search: %v", err)
+	}
+	d = decodeJSONBody(t, resp)
+	if resp.StatusCode != http.StatusBadGateway || d["provider"] != "osm" {
+		t.Fatalf("bad osm search = %d %v", resp.StatusCode, d)
 	}
 
 	// Without amapKey, goes straight to Nominatim.
