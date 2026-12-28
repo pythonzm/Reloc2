@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -419,4 +421,50 @@ func (a *uiAuth) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"authEnabled":   a.Enabled(),
 		"authenticated": a.isAuthenticated(r),
 	})
+}
+
+type proxyAuth struct {
+	enabled  bool
+	credHash [32]byte
+}
+
+func newProxyAuth(spec string) (*proxyAuth, error) {
+	if spec == "" {
+		return &proxyAuth{}, nil
+	}
+	user, pass, ok := strings.Cut(spec, ":")
+	if !ok || user == "" || pass == "" {
+		return nil, errors.New("代理认证格式无效，应为 用户名:密码")
+	}
+	return &proxyAuth{
+		enabled:  true,
+		credHash: sha256.Sum256([]byte(user + ":" + pass)),
+	}, nil
+}
+
+func (p *proxyAuth) Enabled() bool {
+	return p != nil && p.enabled
+}
+
+func (p *proxyAuth) checkRequest(r *http.Request) bool {
+	if !p.Enabled() {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	hdr := r.Header.Get("Proxy-Authorization")
+	if len(hdr) <= 6 || !strings.EqualFold(hdr[:6], "Basic ") {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(hdr[6:]))
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(decoded)
+	return subtle.ConstantTimeCompare(p.credHash[:], sum[:]) == 1
+}
+
+func writeProxyAuthRequired(w io.Writer) {
+	_, _ = io.WriteString(w, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"reloc\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }

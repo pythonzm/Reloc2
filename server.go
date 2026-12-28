@@ -30,6 +30,8 @@ type serverConfig struct {
 	transparent  bool
 	control      bool
 	uiToken      string
+	proxyAuth    string
+	onlyReloc    bool
 	amapKey      string
 	amapEndpoint string
 	osmEndpoint  string
@@ -51,6 +53,7 @@ type server struct {
 	osmEndpoint  string
 	store        *stateStore
 	auth         *uiAuth
+	proxyAuth    *proxyAuth
 	uiMux        http.Handler
 	lanIP        string
 	log          *log.Logger
@@ -99,6 +102,11 @@ func newServer(cfg serverConfig, store *stateStore) (*server, error) {
 	s.amapEndpoint = amapEndpoint
 	s.osmEndpoint = osmEndpoint
 	s.searchClient = searchClient
+	pAuth, err := newProxyAuth(cfg.proxyAuth)
+	if err != nil {
+		return nil, err
+	}
+	s.proxyAuth = pAuth
 	s.auth = newUIAuth(cfg.uiToken)
 	s.uiMux = s.buildUIHandler()
 	s.lanIP = detectLANIP()
@@ -237,6 +245,18 @@ func (s *server) fetchChain(host, port string) ([][]byte, error) {
 // HTTP CONNECT / plain HTTP proxy listener
 // ---------------------------------------------------------------------------
 
+func (s *server) handleProxyTLSConn(raw net.Conn, tlsCfg *tls.Config) {
+	tlsConn := tls.Server(raw, tlsCfg)
+	_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := tlsConn.Handshake(); err != nil {
+		_ = tlsConn.Close()
+		s.log.Printf("HTTPS 代理: TLS 握手失败（%s）: %v", raw.RemoteAddr(), err)
+		return
+	}
+	_ = tlsConn.SetDeadline(time.Time{})
+	s.handleProxyConn(tlsConn)
+}
+
 func (s *server) handleProxyConn(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
@@ -244,6 +264,12 @@ func (s *server) handleProxyConn(conn net.Conn) {
 	br := bufio.NewReader(conn)
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		return
+	}
+
+	if !s.proxyAuth.checkRequest(req) {
+		s.log.Printf("代理 %s %s: 认证失败（%s）", req.Method, req.RequestURI, conn.RemoteAddr())
+		writeProxyAuthRequired(conn)
 		return
 	}
 
@@ -279,6 +305,11 @@ func (s *server) handleProxyConn(conn net.Conn) {
 			}
 			s.log.Printf("CONNECT %s: 使用%s MITM（真实证书链 %d 张）", req.RequestURI, mode, len(chain))
 			s.serveMITM(raw, normHost, chain)
+			return
+		}
+		if s.cfg.onlyReloc {
+			s.log.Printf("CONNECT %s: 已拒绝（仅放行定位域名）", req.RequestURI)
+			writeHTTPError(conn, http.StatusForbidden, "Forbidden")
 			return
 		}
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
@@ -319,6 +350,12 @@ func (s *server) handlePlainHTTP(conn net.Conn, br *bufio.Reader, req *http.Requ
 		resp := serveHTTPToResponse(req, s.uiHandler())
 		resp.Close = true
 		_ = resp.Write(conn)
+		return
+	}
+
+	if s.cfg.onlyReloc {
+		s.log.Printf("HTTP %s %s: 已拒绝（仅放行定位域名）", req.Method, req.URL.String())
+		writeHTTPError(conn, http.StatusForbidden, "Forbidden")
 		return
 	}
 
@@ -570,6 +607,11 @@ func (s *server) handleTransparentConn(conn net.Conn) {
 		}
 		s.log.Printf("透明模式 %s: 使用%s MITM（真实证书链 %d 张）", host, mode, len(chain))
 		s.serveMITM(client, host, chain)
+		return
+	}
+
+	if s.cfg.onlyReloc {
+		s.log.Printf("透明模式 %s: 已拒绝（仅放行定位域名）", host)
 		return
 	}
 

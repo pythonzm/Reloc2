@@ -159,6 +159,32 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 - 透明模式读取 TLS ClientHello SNI：命中目标域名则 MITM，其余域名按 SNI 直通源站，无 SNI 直接关闭。
 - 选点页仍通过 `http://<局域网 IP>:8464/` 访问。
 
+### 方式四：公网直接部署（无需 Tailscale）
+
+若不想使用 Tailscale，可将 `reloc-revived` 直接部署到带域名和 TLS 证书（如 Let's Encrypt）的公网服务器。**务必同时开启代理认证、`-only-reloc` 域名白名单、Web 认证与 TLS 加密**：
+
+```ini
+# /etc/systemd/system/reloc-revived.service
+[Service]
+Type=simple
+Environment="RELOC_UI_TOKEN=换成你的强密码"
+Environment="RELOC_PROXY_AUTH=reloc:换成你的代理强密码"
+Environment="RELOC_ONLY_RELOC=1"
+Environment="RELOC_AMAP_KEY=可选高德Web服务Key"
+ExecStart=/usr/local/bin/reloc-revived \
+  -addr 0.0.0.0:8463 \
+  -ui 0.0.0.0:8464 \
+  -tls-cert /etc/letsencrypt/live/your.domain/fullchain.pem \
+  -tls-key /etc/letsencrypt/live/your.domain/privkey.pem \
+  -state /var/lib/reloc/reloc-state.json
+Restart=on-failure
+RestartSec=3
+```
+
+- 证书文件支持**自动热重载**（每 30 秒检查一次文件修改时间），配合 certbot 自动续期无需手动重启。
+- **Shadowrocket / Surge 客户端**：节点类型选择 **`HTTPS`**，填入你的域名、端口 `8463`、以及 `-proxy-auth` 的用户名和密码；Safari 打开 `https://your.domain:8464/` 登录选点（HTTPS 下会话 Cookie 自动启用 `Secure`）。
+- 仅在有 Nginx/Caddy 反代 Web UI 时，也可以用 `-proxy-tls-cert`/`-proxy-tls-key` 单独给代理启用 TLS，UI 监听 `127.0.0.1:8464` 交给反代。
+
 ## 命令行参数
 
 | 参数 | 默认值 | 说明 |
@@ -166,6 +192,11 @@ sudo ./arpspoof/arpspoof-mitm.sh -t <iPhone 的 IPv4>
 | `-addr` | `0.0.0.0:8463` | 代理监听地址（透明模式下为原始 TLS 监听地址） |
 | `-ui` | `0.0.0.0:8464` | 选点页与设置 API 独立监听地址；传空字符串可关闭 |
 | `-ui-token` | 空（不启用） | Web 选点页与设置 API 访问密码/令牌（也可通过环境变量 `RELOC_UI_TOKEN` 设置，CLI 参数优先） |
+| `-proxy-auth` | 空（不启用） | HTTP/HTTPS 代理 Basic 认证（格式 `用户名:密码`，也可设 `RELOC_PROXY_AUTH`） |
+| `-only-reloc` | `false` | 仅放行 5 个定位域名，拒绝转发其他一切域名（也可设 `RELOC_ONLY_RELOC=1`） |
+| `-tls-cert` / `-tls-key` | 空 | 同时为代理与 Web UI 启用 TLS 的证书与私钥路径（支持热重载；也可设 `RELOC_TLS_CERT` / `RELOC_TLS_KEY`） |
+| `-proxy-tls-cert` / `-proxy-tls-key` | 空 | 单独覆盖代理端口 TLS 证书与私钥（启用 HTTPS 代理；也可设 `RELOC_PROXY_TLS_CERT` / `RELOC_PROXY_TLS_KEY`） |
+| `-ui-tls-cert` / `-ui-tls-key` | 空 | 单独覆盖 Web UI 端口 TLS 证书与私钥（启用 HTTPS 选点页；也可设 `RELOC_UI_TLS_CERT` / `RELOC_UI_TLS_KEY`） |
 | `-amap-key` | 空（使用 OSM） | 高德 **Web服务** API Key（启用高德 POI 精准地点搜索，也可设环境变量 `RELOC_AMAP_KEY`） |
 | `-state` | `reloc-state.json` | 目标坐标持久化 JSON 文件路径 |
 | `-transparent` | `false` | 透明模式：按 TLS ClientHello SNI 选择 MITM 或直通 |
@@ -266,7 +297,8 @@ reloc-revived/
 ├── settings.go          # 状态持久化与 /reloc-settings/save、/reloc-locations API
 ├── coord.go             # GCJ-02 / WGS-84 双向坐标转换
 ├── search.go            # /reloc-search 服务端搜索代理（高德 Web 服务 + OSM 回退）
-├── auth.go              # Web/API 单密码认证、会话管理与限流
+├── auth.go              # Web/API 单密码认证、代理 Basic 认证、会话管理与限流
+├── tls.go               # TLS 证书加载与自动热重载（HTTPS 代理 / HTTPS UI）
 ├── page.go              # 内嵌选点/登录页与统一 UI 路由
 ├── web/index.html       # 选点页面（高德/OSM 底图异步加载 + 多候选搜索 + 常用地址）
 ├── web/login.html       # 登录页面（零外链）
@@ -279,7 +311,7 @@ reloc-revived/
 
 ## 注意事项与限制
 
-- **鉴权**：Web 选点页与设置 API 可通过 `-ui-token` 或 `RELOC_UI_TOKEN` 开启认证；**代理端口（`:8463`）本身仍无鉴权，请勿直接暴露至公网**；务必配合 Tailscale / WireGuard 或防火墙白名单，或改用 `127.0.0.1` 绑定。
+- **鉴权**：若需部署至公网，**务必**同时开启 `-proxy-auth`（代理认证）、`-only-reloc`（仅放行 5 个定位域名）、`-ui-token`（Web 认证）以及 TLS 证书（`-tls-cert`/`-tls-key`）；未开启上述选项时切勿直接暴露至公网，请配合 Tailscale / WireGuard 或防火墙白名单使用。
 - **外网依赖**：选点页地图与搜索依赖 unpkg（Leaflet 1.9.4）、OpenStreetMap 与 Nominatim；不可达时仍可手动填写经纬度保存。
 - **定位范围**：仅影响 Wi‑Fi / 基站网络定位，刷新时请确保飞行模式下 Wi‑Fi 与蓝牙均已关闭。
 
