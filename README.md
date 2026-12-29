@@ -103,7 +103,7 @@ GOOS=linux GOARCH=arm64 go build -o reloc-revived-linux-arm64 .
 | **Loon** | ✅ 3.5.4+ 原生 `tailscale` 节点 | `[Proxy Chain]`（`入口, 出口`） | `allow-inbound=true` | ✅ |
 | **Egern** | ✅ 1.30.0+ / 2.22.0+ 原生 Tailscale | `prev_hop` | 支持入站（默认关） | ✅ |
 | **Stash** | ✅ 3.4.1+ 原生 `type: tailscale` | `dialer-proxy` | `accept-inbound: true` | ✅ |
-| **Shadowrocket** | ✅ 2.2.91+ / 2.2.92+ 内置 Tailscale | 「代理通过」/ `chain` | 未见明确入站开关（建议仅作手机端） | ✅（仅作发起端） |
+| **Shadowrocket** | ✅ 2.2.91+ / 2.2.92+ 内置 Tailscale | 全局隧道模组（「代理通过」留空，走 `bypass-tun` / `DIRECT` 路由） | 未见明确入站开关（建议仅作手机端） | ✅（仅作发起端） |
 | **Quantumult X** | ✅ 1.10.0 (978)+ TestFlight 内置 Tailscale | 规则加 `via-interface=%TUN%` | —（仅作发起端） | ✅（1.10.0+ TF，见 [#1](https://github.com/Reukix/Reloc2/issues/1)） |
 
 > [!TIP]
@@ -130,7 +130,7 @@ GOOS=linux GOARCH=arm64 go build -o reloc-revived-linux-arm64 .
       prev_hop: "Tailscale"
   ```
 - **Stash**：定义 `type: tailscale` 节点后，在 HTTP 代理节点上配置 `dialer-proxy: <Tailscale 节点名>`。
-- **Shadowrocket**：在设置中启用内置 Tailscale，添加指向 `<Tailscale IP>:8463` 的 HTTP 节点，并在「代理通过」中选择 Tailscale。
+- **Shadowrocket**：内置 Tailscale 为全局隧道模组，**不在**「代理通过」链式列表里；详细步骤见下方「Shadowrocket（小火箭）配置步骤」。
 - **Quantumult X**：需 **1.10.0 (978)+ TestFlight**，在 **设置 → 其他设置 → VPN → Tailscale** 中开启并用 Auth Key 注册加入 tailnet（支持官方与自托管控制服务器）；在 `[server_local]` 添加指向 `<Tailscale IP>:8463` 的 HTTP 节点（如命名为 `RELOC-Revived`）。**关键**：QX 内置 Tailscale 挂在 TUN 的 IP 层，而上游代理出站连接默认绕过 TUN，因此需在 `[filter_local]` 分流规则末尾加上 `via-interface=%TUN%` 强制送回 TUN 以进入 Tailscale 隧道（参考 [#1](https://github.com/Reukix/Reloc2/issues/1)）：
   ```ini
   [filter_local]
@@ -142,6 +142,46 @@ GOOS=linux GOARCH=arm64 go build -o reloc-revived-linux-arm64 .
   ```
 
 若某客户端显式链式转发报错，可去掉链式字段，改用 `IP-CIDR,<Tailscale IP>/32,<Tailscale 节点>,no-resolve` 按路由分流测试。
+
+#### Shadowrocket（小火箭）配置步骤
+
+支持 **Tailscale 内网方案** 与 **公网 HTTPS 直连方案**（二选一），主节点继续保持你日常使用的节点，**不要**切换到 `RELOC-Revived`。
+
+**方案 A：内置 Tailscale（需 Shadowrocket 2.2.91 / 2.2.92+）**
+
+1. 关闭独立的官方 Tailscale App（iOS 同时只能开一个 VPN），并将 iPhone **设置 → Wi-Fi → (i) → 配置代理** 改回 **关闭**。
+2. 在 Shadowrocket **设置 → Tailscale** 中登录与服务器相同的 Tailscale 账号（或填入 Auth Key 加入同一 tailnet）；iPhone 端**不需要**开启入站。
+3. 首页右上角 **`+`** 添加上游节点：
+   - **类型**：`HTTP`
+   - **地址**：`<Tailscale IP>`（服务器 `tailscale ip -4` 结果）
+   - **端口**：`8463`
+   - **用户 / 密码**：留空
+   - **代理通过**：**留空（不选）** *(小火箭内置 Tailscale 属于全局隧道模组，不会出现在「代理通过」列表中)*
+   - **备注**：`RELOC-Revived`
+4. 进入底部 **配置** → 当前配置 → **编辑纯文本**：
+   - 检查 `[General]` 中的 `bypass-tun` / `tun-excluded-routes`：若包含 `100.64.0.0/10`，**删掉该段**，确保 Tailscale 网段不被排除。
+   - 在 `[Rule]` **最顶部**加入 5 条域名规则及服务器 IP 规则：
+     ```ini
+     DOMAIN,gs-loc.apple.com,RELOC-Revived
+     DOMAIN,gs-loc-cn.apple.com,RELOC-Revived
+     DOMAIN,gsp-ssl.ls.apple.com,RELOC-Revived
+     DOMAIN,bluedot.is.autonavi.com,RELOC-Revived
+     DOMAIN,bluedot.is.autonavi.com.gds.alibabadns.com,RELOC-Revived
+     IP-CIDR,<Tailscale IP>/32,DIRECT,no-resolve
+     ```
+5. 在 **配置 → HTTPS 解密** 中确认**不包含**上述 5 个域名，并停用旧版 WLOC 模块/脚本；首页 **全局路由** 设为 **配置** 后开启连接。
+6. 若 Safari 能打开 `http://<Tailscale IP>:8464/healthz` 但 `RELOC-Revived` 节点连 `8463` 超时，说明当前小火箭版本的节点出站绕过了内置 Tailscale，建议改用「方案 B（公网 HTTPS 直连）」或换用 Surge / Loon / Egern / Stash / Quantumult X 1.10.0+ TF。
+
+**方案 B：公网 HTTPS 直连（无需 Tailscale，配合「方式四」）**
+
+1. 服务端按「方式四」同时开启 `-proxy-auth`、`-only-reloc`、`-ui-token` 与 TLS 证书。
+2. Shadowrocket 首页右上角 **`+`** 添加节点：
+   - **类型**：`HTTPS`
+   - **地址**：`your.domain`（需与 TLS 证书域名一致）
+   - **端口**：`8463`
+   - **用户 / 密码**：`-proxy-auth`（`RELOC_PROXY_AUTH`）配置的用户名和密码
+   - **备注**：`RELOC-Revived`
+3. 在 `[Rule]` **最顶部**加入相同的 5 条 `DOMAIN` 规则指向 `RELOC-Revived`（不需要 `IP-CIDR,100.64.0.0/10` 规则）；选点页直接访问 `https://your.domain:8464/`。
 
 ### 方式三：透明模式 / ARP 欺骗（Linux）
 
@@ -232,21 +272,24 @@ RestartSec=3
    *(必须保留 7.3：iOS「设定词典值」不会原地修改原词典，不写回变量会丢失上一条)*
 8. **获取纯地名并弹窗选择**（避免列表直接显示整段 JSON）：
    - **8.1 获取词典值**：获取 `[菜单]` 中的 **所有键** *(点击「值」切换为「所有键」)*
-   - **8.2 从列表中选取**：从 `[8.1 词典值]` 中选取
+   - **8.2 从列表中选取**：从 `[8.1 词典值]` 中选取 *(点开右侧 `>` 展开箭头，**关闭「选择多项」**；如重复添加了第二个「从列表中选取」，删掉多余的)*
 9. **如果**：`[选定的项目]` **是** `恢复真实定位`
-   - **获取 URL 内容**：`GET [BASE_URL]/reloc-settings/save?action=clear`，头部 `X-Reloc-Token = [TOKEN]`
+   - *(关键：若点开右侧条件菜单只有「有任何值 / 没有值」，先点一下左侧蓝色的 **`[选定的项目]`** 胶囊 → **「类型」** 改为 **「文本」**，再点条件就会出现 **`是`**；右侧文字必须与第 3 步的键名 `恢复真实定位` 一字不差，不要写 `clear`)*
+   - **获取 URL 内容**：`GET [BASE_URL]/reloc-settings/save?action=clear`，头部 `X-Reloc-Token = [TOKEN]` *(此处也需单独填写头部)*
    - **否则**：
-     - **9.1 获取词典值**：获取 `[菜单]` 中 `[选定的项目]` 的 **值** *(若后续步骤取不到字段，点一下 `[9.1 词典值]` 胶囊将类型设为「词典」)*
-     - **9.2～9.5 获取词典值**：分别从 `[9.1 词典值]` 中取出 `longitude`、`latitude`、`accuracy`、`randomRadius` 的 **值**
-     - **9.6 获取 URL 内容**：`GET [BASE_URL]/reloc-settings/save?lon=[9.2]&lat=[9.3]&acc=[9.4]&randomRadius=[9.5]`，头部 `X-Reloc-Token = [TOKEN]`
+     - **9.1 获取词典值**：获取 `[菜单]` 中 `[选定的项目]` 的 **值**
+     - **9.2 设定变量**：将变量 `目标` 设为第 9.1 步的 `[词典值]` *(推荐单存变量，避免下一步误连到纯文本 `[选定的项目]` 报错「无法将文本转换成字典」)*
+     - **9.3～9.6 获取词典值**：分别从 **`[目标]`** 中取出 `longitude`、`latitude`、`accuracy`、`randomRadius` 的 **值**
+     - **9.7 获取 URL 内容**：`GET [BASE_URL]/reloc-settings/save?lon=[9.3]&lat=[9.4]&acc=[9.5]&randomRadius=[9.6]`，头部 `X-Reloc-Token = [TOKEN]` *(注意：此处的头部也要单独填写；返回 `401` 或参数错误时快捷指令不会自动报错中断，排查时可在正下方临时加一步「显示结果」查看 JSON)*
    - **结束如果**
 10. **运行快捷指令**：运行 **`刷新定位`**
 
 ### 日常使用流程与注意事项
 
-1. 建议将 **`切换常用定位`**（或 **`刷新定位`**）添加到 **控制中心** 或 **主屏幕**。
-2. 切换时：**关闭「定位服务」** → 点快捷指令选目标地址 → **等待约 14 秒自动跳回「定位服务」页面** → 确认顶部 **VPN 图标已恢复** 后重新打开「定位服务」。
-3. 等待期间**不要锁屏**，以免后台挂起中断计时；同时建议在室内远离窗户环境刷新（室外强 GPS 信号会覆盖网络定位）。
+1. 受 iOS 隐私与防盗限制，非越狱设备**无法**通过快捷指令或 URL Scheme 自动开关「定位服务」总开关，只能跳转至该设置页手动切换。
+2. 建议将 **`切换常用定位`**（或 **`刷新定位`**）添加到 **控制中心**、**主屏幕** 或 **设置 → 辅助功能 → 触控 → 轻点背面**（也可再建一个只包含 `prefs:root=Privacy&path=LOCATION` 的快捷按钮，用于一键跳转关定位）。
+3. 切换时：**关闭「定位服务」** → 点快捷指令选目标地址 → **等待约 14 秒自动跳回「定位服务」页面** → 确认顶部 **VPN 图标已恢复** 后重新打开「定位服务」。
+4. 等待期间**不要锁屏**，以免后台挂起中断计时；同时建议在室内远离窗户环境刷新（室外强 GPS 信号会覆盖网络定位）。
 
 ## 命令行参数
 
